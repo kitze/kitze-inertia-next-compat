@@ -1,3 +1,5 @@
+import { getNextCompatConfig, useNextCompatConfig } from "./config";
+
 export type ClientEnvValue = string | number | boolean | undefined;
 export type ClientEnvRecord = Record<string, ClientEnvValue>;
 
@@ -80,8 +82,8 @@ function readProcessEnvWithPrefix(prefix: string): ClientEnvRecord {
  */
 export function readClientEnv<T extends ClientEnvRecord = ClientEnvRecord>(
   options: ReadClientEnvOptions<T> = {}
-): T & ClientEnvRecord {
-  const globalKey = options.globalKey ?? "__APP_ENV__";
+): Record<keyof T, ClientEnvValue> & ClientEnvRecord {
+  const globalKey = options.globalKey ?? getNextCompatConfig().clientEnvGlobal;
   const prefix = options.prefix ?? "NEXT_PUBLIC_";
 
   const result: ClientEnvRecord = {};
@@ -117,7 +119,21 @@ export function readClientEnv<T extends ClientEnvRecord = ClientEnvRecord>(
     }
   }
 
-  return result as T & ClientEnvRecord;
+  return result as Record<keyof T, ClientEnvValue> & ClientEnvRecord;
+}
+
+/**
+ * React hook that reads runtime client environment variables using the active
+ * `<NextCompatProvider>`'s `clientEnvGlobal` configuration by default.
+ */
+export function useClientEnv<T extends ClientEnvRecord = ClientEnvRecord>(
+  options: ReadClientEnvOptions<T> = {}
+): Record<keyof T, ClientEnvValue> & ClientEnvRecord {
+  const config = useNextCompatConfig();
+  return readClientEnv({
+    ...options,
+    globalKey: options.globalKey ?? config.clientEnvGlobal,
+  });
 }
 
 /**

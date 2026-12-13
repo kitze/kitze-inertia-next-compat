@@ -19,6 +19,7 @@ export interface ViewTransitionProps {
 
 interface StartViewTransitionResult {
   finished: Promise<void>;
+  updateCallbackDone?: Promise<void>;
 }
 
 type StartViewTransitionFn = (
@@ -66,15 +67,49 @@ export function ViewTransition(props: ViewTransitionProps) {
  * Safe helper around `document.startViewTransition()` that falls back to
  * executing `callback()` directly when unsupported.
  */
-export function startViewTransition(
+export async function startViewTransition(
   callback: () => void | Promise<void>
 ): Promise<void> {
   const start = getStartViewTransition();
   if (start) {
-    const transition = start(callback);
-    return transition.finished.catch(() => {});
+    let callbackFailed = false;
+    let callbackError: unknown;
+    const wrappedCallback = async () => {
+      try {
+        await callback();
+      } catch (err) {
+        callbackFailed = true;
+        callbackError = err;
+        throw err;
+      }
+    };
+
+    const transition = start(wrappedCallback);
+
+    if (transition.updateCallbackDone) {
+      await transition.updateCallbackDone;
+    }
+
+    try {
+      await transition.finished;
+    } catch (err) {
+      if (callbackFailed) {
+        throw callbackError;
+      }
+      // If updateCallbackDone was not provided, surface callback errors directly;
+      // otherwise ignore animation-only cancellation rejections (e.g. skipped transition).
+      if (!transition.updateCallbackDone) {
+        throw err;
+      }
+    }
+
+    if (callbackFailed) {
+      throw callbackError;
+    }
+    return;
   }
-  return Promise.resolve(callback());
+
+  await callback();
 }
 
 export default ViewTransition;

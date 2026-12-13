@@ -39,25 +39,45 @@ function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
   );
 }
 
-export default function dynamic<P extends object = Record<string, never>>(
+export function dynamic<P extends object = Record<string, never>>(
+  dynamicOptions: Loader<P>,
+  options?: DynamicOptions<P>
+): ComponentType<P>;
+export function dynamic<P extends object = Record<string, never>>(
+  dynamicOptions: DynamicOptions<P> & { loader: Loader<P> },
+  options?: DynamicOptions<P>
+): ComponentType<P>;
+export function dynamic<P extends object = Record<string, never>>(
   dynamicOptions: Loader<P> | DynamicOptions<P>,
   options?: DynamicOptions<P>
 ): ComponentType<P> {
   const isLoaderArg =
     typeof dynamicOptions === "function" || isPromiseLike(dynamicOptions);
 
-  const loaderFn: () => LoaderComponent<P> =
-    typeof dynamicOptions === "function"
-      ? dynamicOptions
-      : isPromiseLike(dynamicOptions)
-        ? () => dynamicOptions as LoaderComponent<P>
-        : typeof dynamicOptions.loader === "function"
-          ? dynamicOptions.loader
-          : () => dynamicOptions.loader as LoaderComponent<P>;
-
   const mergedOptions: DynamicOptions<P> = isLoaderArg
     ? (options ?? {})
     : { ...dynamicOptions, ...options };
+
+  const resolvedLoader: Loader<P> | undefined =
+    mergedOptions.loader !== undefined
+      ? mergedOptions.loader
+      : isLoaderArg
+        ? (dynamicOptions as Loader<P>)
+        : undefined;
+
+  if (
+    resolvedLoader === undefined ||
+    (typeof resolvedLoader !== "function" && !isPromiseLike(resolvedLoader))
+  ) {
+    throw new TypeError(
+      "next/dynamic requires a loader function or Promise in either the first argument or options.loader."
+    );
+  }
+
+  const loaderFn: () => LoaderComponent<P> =
+    typeof resolvedLoader === "function"
+      ? resolvedLoader
+      : () => resolvedLoader as LoaderComponent<P>;
 
   const Loading = mergedOptions.loading;
   const ssr = mergedOptions.ssr ?? true;
@@ -84,7 +104,7 @@ export default function dynamic<P extends object = Record<string, never>>(
       }
     }, []);
 
-    const fallback = Loading ? Loading({ isLoading: true }) : null;
+    const fallback = Loading ? <Loading isLoading={true} /> : null;
 
     if (!mounted) {
       return <>{fallback}</>;
@@ -100,3 +120,5 @@ export default function dynamic<P extends object = Record<string, never>>(
   DynamicComponent.displayName = "NextDynamic";
   return DynamicComponent;
 }
+
+export default dynamic;

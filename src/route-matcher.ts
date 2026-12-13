@@ -103,6 +103,15 @@ function parsePatternSegments(pattern: string): {
     ranks.push(RANK_STATIC);
   }
 
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    const seg = segments[i]!;
+    if (seg.kind === "catchAll" || seg.kind === "optionalCatchAll") {
+      throw new Error(
+        `Invalid route pattern "${pattern}": catch-all segment "${seg.value}" must be the final segment.`
+      );
+    }
+  }
+
   return { segments, ranks };
 }
 

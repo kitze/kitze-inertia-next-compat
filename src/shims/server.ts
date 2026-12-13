@@ -18,13 +18,7 @@ export class NextRequest extends Request {
 
   constructor(input: RequestInfo | URL, init?: RequestInit) {
     super(input, init);
-    const urlString =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
-    this.nextUrl = new URL(urlString, "http://localhost");
+    this.nextUrl = new URL(this.url);
   }
 
   get cookies() {
@@ -53,6 +47,8 @@ export class NextRequest extends Request {
   }
 }
 
+const VALID_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
 export class NextResponse extends Response {
   static override json<T>(body: T, init?: ResponseInit): NextResponse {
     const headers = new Headers(init?.headers);
@@ -70,6 +66,11 @@ export class NextResponse extends Response {
     init?: number | ResponseInit
   ): NextResponse {
     const status = typeof init === "number" ? init : (init?.status ?? 307);
+    if (!VALID_REDIRECT_STATUSES.has(status)) {
+      throw new RangeError(
+        `Invalid redirect status code: ${status}. Expected one of 301, 302, 303, 307, or 308.`
+      );
+    }
     const headers = new Headers(
       typeof init === "object" ? init.headers : undefined
     );

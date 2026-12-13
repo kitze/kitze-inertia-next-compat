@@ -35,6 +35,7 @@ export default defineConfig([
       index: "src/index.ts",
       link: "src/shims/link.tsx",
       navigation: "src/shims/navigation.ts",
+      router: "src/shims/router.tsx",
       image: "src/shims/image.tsx",
       dynamic: "src/shims/dynamic.tsx",
       script: "src/shims/script.tsx",

@@ -42,6 +42,31 @@ function isModifiedMouseEvent(event: React.MouseEvent): boolean {
   );
 }
 
+function composeRefs<T>(
+  ...refs: Array<React.Ref<T> | undefined>
+): React.RefCallback<T> {
+  return (node) => {
+    for (const ref of refs) {
+      if (!ref) continue;
+      if (typeof ref === "function") {
+        ref(node);
+      } else {
+        (ref as React.MutableRefObject<T | null>).current = node;
+      }
+    }
+  };
+}
+
+function getElementRef<T>(
+  element: React.ReactElement
+): React.Ref<T> | undefined {
+  const propsRef = (element.props as { ref?: React.Ref<T> } | null)?.ref;
+  if (propsRef !== undefined) {
+    return propsRef;
+  }
+  return (element as unknown as { ref?: React.Ref<T> }).ref;
+}
+
 const Link = forwardRef<HTMLAnchorElement, NextLinkProps>(function Link(
   {
     href,
@@ -71,7 +96,7 @@ const Link = forwardRef<HTMLAnchorElement, NextLinkProps>(function Link(
   const internal = isInternalHref(resolvedHref, config, { target, download });
   const effectivePreserveScroll = preserveScroll ?? scroll === false;
 
-  const navigate = () => {
+  const navigateTo = (destination: string) => {
     const navOptions: NavigateOptions = {
       replace: Boolean(replace),
       scroll,
@@ -79,9 +104,9 @@ const Link = forwardRef<HTMLAnchorElement, NextLinkProps>(function Link(
       ...(preserveState !== undefined ? { preserveState } : {}),
     };
     if (replace) {
-      config.router.replace(resolvedHref, navOptions);
+      config.router.replace(destination, navOptions);
     } else {
-      config.router.push(resolvedHref, navOptions);
+      config.router.push(destination, navOptions);
     }
   };
 
@@ -92,17 +117,29 @@ const Link = forwardRef<HTMLAnchorElement, NextLinkProps>(function Link(
     )
   ) {
     const childProps = children.props;
+    const hasChildHref =
+      typeof childProps.href === "string" && childProps.href.length > 0;
+    const effectiveHref = hasChildHref ? childProps.href! : resolvedHref;
+    const effectiveTarget = childProps.target ?? target;
+    const effectiveDownload =
+      childProps.download !== undefined ? childProps.download : download;
+    const legacyInternal = isInternalHref(effectiveHref, config, {
+      target: effectiveTarget,
+      download: effectiveDownload,
+    });
     const mergedHref =
-      passHref || children.type === "a"
-        ? (childProps.href ?? resolvedHref)
-        : childProps.href;
+      passHref || children.type === "a" ? effectiveHref : childProps.href;
 
     const handleLegacyClick: React.MouseEventHandler<HTMLAnchorElement> = (
       event
     ) => {
       childProps.onClick?.(event);
       onClick?.(event);
-      if (event.defaultPrevented || !internal || isModifiedMouseEvent(event)) {
+      if (
+        event.defaultPrevented ||
+        !legacyInternal ||
+        isModifiedMouseEvent(event)
+      ) {
         return;
       }
       if (onNavigate) {
@@ -118,14 +155,20 @@ const Link = forwardRef<HTMLAnchorElement, NextLinkProps>(function Link(
         }
       }
       event.preventDefault();
-      navigate();
+      navigateTo(effectiveHref);
     };
 
-    const cloneProps: React.AnchorHTMLAttributes<HTMLAnchorElement> = {
+    const childRef = getElementRef<HTMLAnchorElement>(children);
+    const cloneProps: React.AnchorHTMLAttributes<HTMLAnchorElement> & {
+      ref?: React.Ref<HTMLAnchorElement>;
+    } = {
       onClick: handleLegacyClick,
     };
     if (mergedHref !== undefined) {
       cloneProps.href = mergedHref;
+    }
+    if (ref || childRef) {
+      cloneProps.ref = composeRefs(childRef, ref);
     }
     return React.cloneElement(children, cloneProps);
   }
@@ -211,7 +254,7 @@ const Link = forwardRef<HTMLAnchorElement, NextLinkProps>(function Link(
       }
     }
     event.preventDefault();
-    navigate();
+    navigateTo(resolvedHref);
   };
 
   const handleMouseEnter:

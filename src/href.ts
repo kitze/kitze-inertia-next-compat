@@ -66,7 +66,13 @@ export function isInternalHref(
   }
 
   if (!href) return false;
-  if (context.download) return false;
+  if (
+    context.download !== undefined &&
+    context.download !== null &&
+    context.download !== false
+  ) {
+    return false;
+  }
   if (context.target && context.target !== "_self") return false;
 
   // Same-page hash anchors stay native browser jumps
@@ -97,7 +103,11 @@ export function isInternalHref(
   }
 
   for (const pattern of config.nonSpaPatterns) {
-    if (pattern.test(pathOnly)) {
+    const prevLastIndex = pattern.lastIndex;
+    pattern.lastIndex = 0;
+    const matched = pattern.test(pathOnly);
+    pattern.lastIndex = prevLastIndex;
+    if (matched) {
       return false;
     }
   }

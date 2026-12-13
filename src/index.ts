@@ -8,6 +8,23 @@ export {
 } from "./config";
 
 export {
+  NextCompatErrorBoundary,
+  NextCompatLayoutBoundary,
+  NotFoundError,
+  RedirectError,
+  RedirectType,
+  isNotFoundError,
+  isRedirectError,
+  parseRedirectError,
+  type NextCompatErrorBoundaryProps,
+  type NextCompatLayoutBoundaryProps,
+  type NotFoundDigestError,
+  type ParsedRedirectError,
+  type RedirectDigestError,
+  type RedirectTypeValue,
+} from "./route-context";
+
+export {
   createHistoryRouterAdapter,
   createInertiaRouterAdapter,
   type HistoryAdapterOptions,
@@ -15,6 +32,8 @@ export {
 } from "./adapters";
 
 export {
+  acquireHistoryNavigationPatch,
+  ensureHistoryNavigationPatch,
   installHistoryNavigationPatch,
   uninstallHistoryNavigationPatch,
   isHistoryNavigationPatched,
@@ -34,6 +53,7 @@ export {
   readClientEnvBool,
   readClientEnvNumber,
   readClientEnvString,
+  useClientEnv,
   type ClientEnvRecord,
   type ClientEnvValue,
   type ReadClientEnvOptions,

@@ -191,7 +191,7 @@ const Image = forwardRef<HTMLImageElement, ImageProps>(function Image(
   ref
 ) {
   const config = useNextCompatConfig();
-  const [loaded, setLoaded] = useState(false);
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
 
   const resolved = resolveSrc(src);
   const effectiveLoader = loader ?? config.imageLoader;
@@ -207,6 +207,7 @@ const Image = forwardRef<HTMLImageElement, ImageProps>(function Image(
     });
   }
 
+  const loaded = loadedSrc === finalSrc;
   const finalLoading = loading ?? (priority ? "eager" : "lazy");
 
   const resolvedBlurUrl =
@@ -250,7 +251,7 @@ const Image = forwardRef<HTMLImageElement, ImageProps>(function Image(
     onLoad || onLoadingComplete || resolvedBlurUrl
       ? (event) => {
           if (resolvedBlurUrl) {
-            setLoaded(true);
+            setLoadedSrc(finalSrc);
           }
           onLoad?.(event);
           onLoadingComplete?.(event.currentTarget);

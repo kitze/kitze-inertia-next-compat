@@ -1,6 +1,6 @@
 {
   "name": "@kitze/inertia-next-compat",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Vite plugin and Next.js App Router runtime shims to run Next.js React frontends unmodified on Laravel (Go, Rust, PHP) + Inertia.js or TanStack Start.",
   "type": "module",
   "sideEffects": false,
@@ -25,6 +25,10 @@
     "./navigation": {
       "types": "./dist/navigation.d.ts",
       "import": "./dist/navigation.js"
+    },
+    "./router": {
+      "types": "./dist/router.d.ts",
+      "import": "./dist/router.js"
     },
     "./image": {
       "types": "./dist/image.d.ts",

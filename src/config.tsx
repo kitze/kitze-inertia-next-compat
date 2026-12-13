@@ -8,7 +8,14 @@ import React, {
 } from "react";
 
 import { createHistoryRouterAdapter } from "./adapters";
-import { installHistoryNavigationPatch } from "./history-patch";
+import { acquireHistoryNavigationPatch } from "./history-patch";
+import {
+  NextCompatErrorBoundary,
+  RouteStateProvider,
+  getRouteStateContext,
+  getRouteStateHookKey,
+  type ParsedRedirectError,
+} from "./route-context";
 import type {
   ImageLoader,
   InternalHrefContext,
@@ -175,6 +182,45 @@ export interface NextCompatProviderProps {
    * manual history updates (default: true).
    */
   installHistoryPatch?: boolean;
+  /**
+   * Wraps children in `<NextCompatErrorBoundary>` so render-time `redirect()`,
+   * `permanentRedirect()`, and `notFound()` calls are handled cleanly in commit
+   * phase using this provider's scoped router (default: true).
+   */
+  catchNavigationErrors?: boolean;
+  /** Fallback UI rendered when a child throws `notFound()`. */
+  notFoundFallback?: ReactNode;
+  /** Optional callback invoked when a child throws `notFound()`. */
+  onNotFound?: () => void;
+  /** Optional custom handler invoked when a child throws `redirect()` / `permanentRedirect()`. */
+  onRedirect?: (redirect: ParsedRedirectError) => void;
+}
+
+function ProviderErrorBoundaryBridge({
+  config,
+  notFoundFallback,
+  onNotFound,
+  onRedirect,
+  children,
+}: {
+  config: NextCompatConfig;
+  notFoundFallback?: ReactNode;
+  onNotFound?: () => void;
+  onRedirect?: (redirect: ParsedRedirectError) => void;
+  children?: ReactNode;
+}) {
+  const snapshot = useContext(getRouteStateContext());
+  return (
+    <NextCompatErrorBoundary
+      config={config}
+      resetKey={snapshot?.liveHref}
+      notFoundFallback={notFoundFallback}
+      onNotFound={onNotFound}
+      onRedirect={onRedirect}
+    >
+      {children}
+    </NextCompatErrorBoundary>
+  );
 }
 
 /**
@@ -196,13 +242,23 @@ export function NextCompatProvider({
   clientEnvGlobal,
   fallbackUrl,
   installHistoryPatch = true,
+  catchNavigationErrors = true,
+  notFoundFallback,
+  onNotFound,
+  onRedirect,
 }: NextCompatProviderProps) {
+  const globalConfig = useSyncExternalStore(
+    subscribeConfigStore,
+    getNextCompatConfig,
+    getNextCompatConfig
+  );
   const parentOverride = useContext(getConfigContext());
 
   useEffect(() => {
     if (installHistoryPatch) {
-      installHistoryNavigationPatch();
+      return acquireHistoryNavigationPatch();
     }
+    return undefined;
   }, [installHistoryPatch]);
 
   const mergedOverride = useMemo<PartialNextCompatConfig>(() => {
@@ -237,6 +293,29 @@ export function NextCompatProvider({
     fallbackUrl,
   ]);
 
+  const resolvedConfig = useMemo(
+    () => mergeConfig(globalConfig, mergedOverride),
+    [globalConfig, mergedOverride]
+  );
+  const routeStateKey = getRouteStateHookKey(resolvedConfig.router.useRouteState);
+
   const Context = getConfigContext();
-  return <Context.Provider value={mergedOverride}>{children}</Context.Provider>;
+  return (
+    <Context.Provider value={mergedOverride}>
+      <RouteStateProvider key={routeStateKey} config={resolvedConfig}>
+        {catchNavigationErrors ? (
+          <ProviderErrorBoundaryBridge
+            config={resolvedConfig}
+            notFoundFallback={notFoundFallback}
+            onNotFound={onNotFound}
+            onRedirect={onRedirect}
+          >
+            {children}
+          </ProviderErrorBoundaryBridge>
+        ) : (
+          children
+        )}
+      </RouteStateProvider>
+    </Context.Provider>
+  );
 }

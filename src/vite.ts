@@ -7,6 +7,7 @@ import type { Alias, Plugin, UserConfig } from "vite";
 export type ShimSubpath =
   | "link"
   | "navigation"
+  | "router"
   | "image"
   | "dynamic"
   | "font"
@@ -110,6 +111,9 @@ export interface NextCompatVitePluginOptions {
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const requireFromHere = createRequire(import.meta.url);
 const PACKAGE_NAME = "@kitze/inertia-next-compat";
+const RUNTIME_ENV_VIRTUAL_ID = "virtual:kitze-inertia-next-compat/runtime-env";
+const RESOLVED_RUNTIME_ENV_VIRTUAL_ID = `\0${RUNTIME_ENV_VIRTUAL_ID}`;
+const JS_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 
 /**
  * Resolves a `@kitze/inertia-next-compat/<subpath>` shim cleanly to its
@@ -160,6 +164,44 @@ function toExactMatcher(specifier: string | RegExp): RegExp {
   return new RegExp(`^${escapeRegExp(specifier)}$`);
 }
 
+function collectEnvEntries(options: DefineProcessEnvOptions = {}): {
+  collected: Map<string, string>;
+  includeNodeEnv: boolean;
+  nodeEnv: string;
+} {
+  const prefix = options.prefix ?? "NEXT_PUBLIC_";
+  const sourceEnv =
+    options.sourceEnv ?? (typeof process !== "undefined" ? process.env : {});
+  const includeNodeEnv = options.includeNodeEnv ?? true;
+
+  const collected = new Map<string, string>();
+
+  if (prefix) {
+    for (const [key, value] of Object.entries(sourceEnv)) {
+      if (key.startsWith(prefix)) {
+        collected.set(key, value ?? "");
+      }
+    }
+  }
+
+  if (options.keys) {
+    for (const key of options.keys) {
+      if (!collected.has(key)) {
+        collected.set(key, sourceEnv[key] ?? "");
+      }
+    }
+  }
+
+  if (options.env) {
+    for (const [key, value] of Object.entries(options.env)) {
+      collected.set(key, value ?? sourceEnv[key] ?? "");
+    }
+  }
+
+  const nodeEnv = options.nodeEnv ?? sourceEnv.NODE_ENV ?? "production";
+  return { collected, includeNodeEnv, nodeEnv };
+}
+
 function buildRuntimeEnvExpression(
   key: string,
   fallback: string,
@@ -197,6 +239,90 @@ function buildRuntimeEnvExpression(
   return `(function(){${parts.join("")}return ${fallbackJson};})()`;
 }
 
+function buildRuntimeEnvVirtualModule(
+  clientEnvGlobal?: string,
+  inertiaPropsKey?: string
+): string {
+  const checks: string[] = [];
+
+  if (clientEnvGlobal) {
+    const globalJson = JSON.stringify(clientEnvGlobal);
+    checks.push(
+      `const g = typeof globalThis !== "undefined" ? globalThis[${globalJson}] : undefined;`,
+      `let o = g;`,
+      `if (typeof g === "string") { try { o = JSON.parse(g); } catch { o = undefined; } }`,
+      `if (o && typeof o === "object" && Object.prototype.hasOwnProperty.call(o, key) && o[key] !== undefined) return o[key];`
+    );
+  }
+
+  if (inertiaPropsKey) {
+    const propsKeyJson = JSON.stringify(inertiaPropsKey);
+    checks.push(
+      `if (typeof document !== "undefined") {`,
+      `  const el = document.getElementById("app");`,
+      `  const raw = el && el.dataset ? el.dataset.page : undefined;`,
+      `  if (raw) {`,
+      `    try {`,
+      `      const p = JSON.parse(raw);`,
+      `      const env = p && p.props ? p.props[${propsKeyJson}] : undefined;`,
+      `      if (env && typeof env === "object" && Object.prototype.hasOwnProperty.call(env, key) && env[key] !== undefined) return env[key];`,
+      `    } catch {}`,
+      `  }`,
+      `}`
+    );
+  }
+
+  return [
+    `export function __nextCompatReadEnv(key, fallback) {`,
+    ...checks.map((line) => `  ${line}`),
+    `  return fallback;`,
+    `}`,
+  ].join("\n");
+}
+
+function rewriteRuntimeProcessEnv(
+  code: string,
+  collected: Map<string, string>
+): string {
+  if (collected.size === 0 || !code.includes("process.env.")) {
+    return code;
+  }
+
+  const validKeys = Array.from(collected.keys())
+    .filter((key) => JS_IDENT_RE.test(key))
+    .sort((a, b) => b.length - a.length);
+  if (validKeys.length === 0) {
+    return code;
+  }
+
+  const keyGroup = validKeys.map(escapeRegExp).join("|");
+  const envRefRe = new RegExp(
+    `(^|[^.\\w$])process\\.env\\.(${keyGroup})(?![\\w$])`,
+    "g"
+  );
+
+  let replaced = false;
+  const rewritten = code.replace(
+    envRefRe,
+    (fullMatch, prefix: string, key: string, offset: number, source: string) => {
+      // Do not rewrite assignment targets such as `process.env.KEY = "x"`
+      const after = source.slice(offset + fullMatch.length);
+      if (/^\s*=(?!=)/.test(after)) {
+        return fullMatch;
+      }
+      replaced = true;
+      const fallback = collected.get(key) ?? "";
+      return `${prefix}__nextCompatReadEnv(${JSON.stringify(key)}, ${JSON.stringify(fallback)})`;
+    }
+  );
+
+  if (!replaced) {
+    return code;
+  }
+
+  return `import { __nextCompatReadEnv } from ${JSON.stringify(RUNTIME_ENV_VIRTUAL_ID)};\n${rewritten}`;
+}
+
 /**
  * Generates a Vite `define` map for `process.env.NEXT_PUBLIC_*` (and optionally
  * `process.env.NODE_ENV`) that supports static build-time values as well as
@@ -205,36 +331,7 @@ function buildRuntimeEnvExpression(
 export function defineProcessEnv(
   options: DefineProcessEnvOptions = {}
 ): Record<string, string> {
-  const prefix = options.prefix ?? "NEXT_PUBLIC_";
-  const sourceEnv =
-    options.sourceEnv ??
-    (typeof process !== "undefined" ? process.env : {});
-  const includeNodeEnv = options.includeNodeEnv ?? true;
-
-  const collected = new Map<string, string>();
-
-  if (prefix) {
-    for (const [key, value] of Object.entries(sourceEnv)) {
-      if (key.startsWith(prefix)) {
-        collected.set(key, value ?? "");
-      }
-    }
-  }
-
-  if (options.keys) {
-    for (const key of options.keys) {
-      if (!collected.has(key)) {
-        collected.set(key, sourceEnv[key] ?? "");
-      }
-    }
-  }
-
-  if (options.env) {
-    for (const [key, value] of Object.entries(options.env)) {
-      collected.set(key, value ?? sourceEnv[key] ?? "");
-    }
-  }
-
+  const { collected, includeNodeEnv, nodeEnv } = collectEnvEntries(options);
   const defines: Record<string, string> = {};
 
   for (const [key, fallback] of collected.entries()) {
@@ -247,7 +344,6 @@ export function defineProcessEnv(
   }
 
   if (includeNodeEnv) {
-    const nodeEnv = options.nodeEnv ?? sourceEnv.NODE_ENV ?? "production";
     defines["process.env.NODE_ENV"] = JSON.stringify(nodeEnv);
   }
 
@@ -267,7 +363,7 @@ export function createNextCompatAliases(
   const aliases: Alias[] = [
     { find: /^next\/link$/, replacement: r("link") },
     { find: /^next\/navigation$/, replacement: r("navigation") },
-    { find: /^next\/router$/, replacement: r("navigation") },
+    { find: /^next\/router$/, replacement: r("router") },
     { find: /^next\/image$/, replacement: r("image") },
     { find: /^next\/legacy\/image$/, replacement: r("image") },
     { find: /^next\/dynamic$/, replacement: r("dynamic") },
@@ -317,21 +413,37 @@ function matchesAlias(find: string | RegExp, source: string): boolean {
   if (typeof find === "string") {
     return source === find;
   }
-  return find.test(source);
+  const prevLastIndex = find.lastIndex;
+  find.lastIndex = 0;
+  try {
+    return find.test(source);
+  } finally {
+    find.lastIndex = prevLastIndex;
+  }
+}
+
+function stripImportComments(inner: string): string {
+  return inner.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/[^\n]*/g, "");
 }
 
 const GOOGLE_FONT_IMPORT_RE =
-  /import\s*(?!type\b)\{([\s\S]*?)\}\s*from\s*['"]next\/font\/google['"];?/g;
+  /import\s*(?!type\b)\{([^{}]*)\}\s*from\s*['"]next\/font\/google['"];?/g;
 
 const SCRIPT_EXT_RE = /\.[cm]?[jt]sx?($|\?)/;
 
 function rewriteGoogleFontImports(code: string, fontShimPath: string): string {
   let counter = 0;
   return code.replace(GOOGLE_FONT_IMPORT_RE, (fullMatch, inner: string) => {
+    const cleaned = stripImportComments(inner);
     const bindings: string[] = [];
-    for (const part of inner.split(",")) {
+    const typeBindings: string[] = [];
+    for (const part of cleaned.split(",")) {
       const trimmed = part.trim();
-      if (!trimmed || trimmed.startsWith("type ")) continue;
+      if (!trimmed) continue;
+      if (/^type\s+/.test(trimmed)) {
+        typeBindings.push(trimmed.replace(/^type\s+/, "").trim());
+        continue;
+      }
       const asMatch = /^(\w+)\s+as\s+(\w+)$/.exec(trimmed);
       if (asMatch) {
         bindings.push(`${asMatch[1]}: ${asMatch[2]}`);
@@ -343,9 +455,16 @@ function rewriteGoogleFontImports(code: string, fontShimPath: string): string {
       return fullMatch;
     }
     const localVar = `__nextCompatGoogleFonts_${counter++}`;
-    return `import { googleFonts as ${localVar} } from ${JSON.stringify(fontShimPath)};\nconst { ${bindings.join(", ")} } = ${localVar};`;
+    const typeImport =
+      typeBindings.length > 0
+        ? `import type { ${typeBindings.join(", ")} } from ${JSON.stringify(fontShimPath)};\n`
+        : "";
+    return `${typeImport}import { googleFonts as ${localVar} } from ${JSON.stringify(fontShimPath)};\nconst { ${bindings.join(", ")} } = ${localVar};`;
   });
 }
+
+const REACT_NAMED_IMPORT_RE =
+  /import\s*(?!type\b)(?:(\w+)\s*,\s*)?\{([^{}]*)\}\s*from\s*['"]react['"];?/g;
 
 function rewriteViewTransitionImports(
   code: string,
@@ -355,24 +474,298 @@ function rewriteViewTransitionImports(
     return code;
   }
 
-  return code
-    .replace(
-      /import\s*\{\s*ViewTransition\s*\}\s*from\s*['"]react['"];?/g,
-      `import { ViewTransition } from ${JSON.stringify(viewTransitionShimPath)};`
-    )
-    .replace(
-      /import\s*\{([^}]*\bViewTransition\b[^}]*)\}\s*from\s*['"]react['"];?/g,
-      (_match, inner: string) => {
-        const kept = inner
-          .split(",")
-          .map((item) => item.trim())
-          .filter((item) => item.length > 0 && item !== "ViewTransition");
-        const reactImport = kept.length
-          ? `import { ${kept.join(", ")} } from 'react';\n`
-          : "";
-        return `${reactImport}import { ViewTransition } from ${JSON.stringify(viewTransitionShimPath)};`;
+  return code.replace(
+    REACT_NAMED_IMPORT_RE,
+    (fullMatch, defaultImport: string | undefined, inner: string) => {
+      const cleaned = stripImportComments(inner);
+      const kept: string[] = [];
+      const vtSpecifiers: string[] = [];
+
+      for (const rawItem of cleaned.split(",")) {
+        const item = rawItem.trim();
+        if (!item) continue;
+        if (/^type\s+/.test(item)) {
+          kept.push(item);
+          continue;
+        }
+        const aliasMatch = /^ViewTransition\s+as\s+(\w+)$/.exec(item);
+        if (aliasMatch) {
+          vtSpecifiers.push(`ViewTransition as ${aliasMatch[1]}`);
+        } else if (item === "ViewTransition") {
+          vtSpecifiers.push("ViewTransition");
+        } else {
+          kept.push(item);
+        }
       }
-    );
+
+      if (vtSpecifiers.length === 0) {
+        return fullMatch;
+      }
+
+      const lines: string[] = [];
+      if (defaultImport && kept.length > 0) {
+        lines.push(`import ${defaultImport}, { ${kept.join(", ")} } from 'react';`);
+      } else if (defaultImport) {
+        lines.push(`import ${defaultImport} from 'react';`);
+      } else if (kept.length > 0) {
+        lines.push(`import { ${kept.join(", ")} } from 'react';`);
+      }
+      lines.push(
+        `import { ${vtSpecifiers.join(", ")} } from ${JSON.stringify(viewTransitionShimPath)};`
+      );
+      return lines.join("\n");
+    }
+  );
+}
+
+const NEXT_ROOT_ID_RE = /#__next(?![A-Za-z0-9_-])/g;
+
+function splitCssSelectorList(prelude: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote: string | null = null;
+  let inComment = false;
+
+  for (let i = 0; i < prelude.length; i += 1) {
+    const ch = prelude[i]!;
+    const next = prelude[i + 1];
+
+    if (inComment) {
+      if (ch === "*" && next === "/") {
+        inComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (quote) {
+      if (ch === "\\") {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "(") parenDepth += 1;
+    else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1);
+    else if (ch === "[") bracketDepth += 1;
+    else if (ch === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    else if (ch === "," && parenDepth === 0 && bracketDepth === 0) {
+      parts.push(prelude.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(prelude.slice(start));
+  return parts;
+}
+
+function replaceRootTokenInSelector(
+  selector: string,
+  targetSelector: string
+): string {
+  let out = "";
+  let quote: string | null = null;
+  let inComment = false;
+  let segStart = 0;
+
+  for (let i = 0; i < selector.length; i += 1) {
+    const ch = selector[i]!;
+    const next = selector[i + 1];
+
+    if (inComment) {
+      if (ch === "*" && next === "/") {
+        inComment = false;
+        out += selector.slice(segStart, i + 2);
+        segStart = i + 2;
+        i += 1;
+      }
+      continue;
+    }
+    if (quote) {
+      if (ch === "\\") {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+        out += selector.slice(segStart, i + 1);
+        segStart = i + 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out += selector.slice(segStart, i).replace(NEXT_ROOT_ID_RE, targetSelector);
+      segStart = i;
+      inComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      out += selector.slice(segStart, i).replace(NEXT_ROOT_ID_RE, targetSelector);
+      segStart = i;
+      quote = ch;
+      continue;
+    }
+  }
+
+  if (inComment || quote) {
+    out += selector.slice(segStart);
+  } else {
+    out += selector.slice(segStart).replace(NEXT_ROOT_ID_RE, targetSelector);
+  }
+  return out;
+}
+
+function normalizeCssWhitespace(s: string): string {
+  return s.replace(/\s+/g, " ").trim();
+}
+
+function rewriteNextRootSelectors(css: string, targetSelector: string): string {
+  let result = "";
+  let pos = 0;
+  let segStart = 0;
+  let quote: string | null = null;
+  let inComment = false;
+  // Stack tracks whether each open `{` is a conditional at-rule group (`true`,
+  // whose children are rules) vs a declaration block (`false`).
+  const blockStack: boolean[] = [];
+
+  const isInRuleList = () =>
+    blockStack.length === 0 || blockStack[blockStack.length - 1] === true;
+
+  while (pos < css.length) {
+    const ch = css[pos]!;
+    const next = css[pos + 1];
+
+    if (inComment) {
+      if (ch === "*" && next === "/") {
+        inComment = false;
+        pos += 2;
+        continue;
+      }
+      pos += 1;
+      continue;
+    }
+    if (quote) {
+      if (ch === "\\") {
+        pos += 2;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      pos += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      inComment = true;
+      pos += 2;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      pos += 1;
+      continue;
+    }
+
+    if (ch === ";") {
+      result += css.slice(segStart, pos + 1);
+      segStart = pos + 1;
+      pos += 1;
+      continue;
+    }
+
+    if (ch === "}") {
+      result += css.slice(segStart, pos + 1);
+      segStart = pos + 1;
+      if (blockStack.length > 0) {
+        blockStack.pop();
+      }
+      pos += 1;
+      continue;
+    }
+
+    if (ch === "{") {
+      const prelude = css.slice(segStart, pos);
+      const trimmedPrelude = prelude
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .trimStart();
+
+      if (trimmedPrelude.startsWith("@")) {
+        const isGroupAtRule =
+          /^@(?:media|supports|layer|container|document|scope|starting-style)\b/i.test(
+            trimmedPrelude
+          );
+        blockStack.push(isGroupAtRule);
+        result += prelude + "{";
+      } else {
+        const canRewrite = isInRuleList() && prelude.includes("#__next");
+        blockStack.push(false);
+        if (!canRewrite) {
+          result += prelude + "{";
+        } else {
+          const selectors = splitCssSelectorList(prelude);
+          const existingNormalized = new Set(
+            selectors.map(normalizeCssWhitespace)
+          );
+          const outSelectors: string[] = [];
+          for (const rawSel of selectors) {
+            outSelectors.push(rawSel);
+            const replaced = replaceRootTokenInSelector(rawSel, targetSelector);
+            if (replaced !== rawSel) {
+              const trimmedReplaced = replaced.trim();
+              const norm = normalizeCssWhitespace(trimmedReplaced);
+              if (!existingNormalized.has(norm)) {
+                existingNormalized.add(norm);
+                // Preserve trailing whitespace before `{` on the last selector
+                const trailingWs = /\s+$/.exec(rawSel)?.[0] ?? "";
+                outSelectors[outSelectors.length - 1] = rawSel.replace(
+                  /\s+$/,
+                  ""
+                );
+                outSelectors.push(` ${trimmedReplaced}${trailingWs}`);
+              }
+            }
+          }
+          result += outSelectors.join(",") + "{";
+        }
+      }
+      segStart = pos + 1;
+      pos += 1;
+      continue;
+    }
+
+    pos += 1;
+  }
+
+  result += css.slice(segStart);
+  return result;
+}
+
+function normalizeFsPath(rawPath: string): string {
+  const withoutQuery = rawPath.split(/[?#]/, 1)[0] ?? rawPath;
+  const forward = withoutQuery.replace(/\\/g, "/");
+  if (forward.length > 1 && forward.endsWith("/")) {
+    return forward.replace(/\/+$/, "");
+  }
+  return forward;
+}
+
+function isWithinDirectory(filePath: string, directory: string): boolean {
+  const normFile = normalizeFsPath(filePath);
+  const normDir = normalizeFsPath(directory);
+  if (!normDir) return false;
+  if (normFile === normDir) return true;
+  const prefix = normDir === "/" ? "/" : `${normDir}/`;
+  return normFile.startsWith(prefix);
 }
 
 /**
@@ -417,8 +810,27 @@ export function nextCompatPlugin(
     options.clientEnvGlobal ||
       options.inertiaPropsKey ||
       options.env ||
-      (options.envKeys && options.envKeys.length > 0)
+      (options.envKeys && options.envKeys.length > 0) ||
+      options.sourceEnv !== undefined ||
+      options.envPrefix !== undefined
   );
+
+  const hasRuntimeEnvLookup = Boolean(
+    options.clientEnvGlobal || options.inertiaPropsKey
+  );
+
+  const envOptions: DefineProcessEnvOptions = {
+    clientEnvGlobal: options.clientEnvGlobal,
+    inertiaPropsKey: options.inertiaPropsKey,
+    env: options.env,
+    keys: options.envKeys,
+    prefix: options.envPrefix,
+    sourceEnv: options.sourceEnv,
+  };
+
+  let collectedRuntimeEnv = shouldDefineEnv
+    ? collectEnvEntries(envOptions).collected
+    : new Map<string, string>();
 
   return {
     name: "kitze-inertia-next-compat",
@@ -435,20 +847,35 @@ export function nextCompatPlugin(
       };
 
       if (shouldDefineEnv) {
-        cfg.define = defineProcessEnv({
-          clientEnvGlobal: options.clientEnvGlobal,
-          inertiaPropsKey: options.inertiaPropsKey,
-          env: options.env,
-          keys: options.envKeys,
-          prefix: options.envPrefix,
-          sourceEnv: options.sourceEnv,
-        });
+        const { collected, includeNodeEnv, nodeEnv } =
+          collectEnvEntries(envOptions);
+        collectedRuntimeEnv = collected;
+
+        const defines: Record<string, string> = {};
+        for (const [key, fallback] of collected.entries()) {
+          // Keep esbuild-compatible JSON values in `define`; when runtime lookup
+          // (`clientEnvGlobal` / `inertiaPropsKey`) is enabled, our `pre`
+          // `transform()` rewrites `process.env.<KEY>` to virtual module calls
+          // before Vite's define plugin runs.
+          defines[`process.env.${key}`] = JSON.stringify(fallback);
+        }
+        if (includeNodeEnv) {
+          defines["process.env.NODE_ENV"] = JSON.stringify(nodeEnv);
+        }
+        cfg.define = defines;
       }
 
       return cfg;
     },
 
     async resolveId(source, importer, resolveOptions) {
+      if (
+        source === RUNTIME_ENV_VIRTUAL_ID ||
+        source === RESOLVED_RUNTIME_ENV_VIRTUAL_ID
+      ) {
+        return RESOLVED_RUNTIME_ENV_VIRTUAL_ID;
+      }
+
       for (const alias of aliases) {
         if (matchesAlias(alias.find, source)) {
           if (path.isAbsolute(alias.replacement)) {
@@ -479,7 +906,7 @@ export function nextCompatPlugin(
         }
 
         const isExternalDir = resolveFrom.directories.some((dir) =>
-          importer.startsWith(dir)
+          isWithinDirectory(importer, dir)
         );
         if (isExternalDir && typeof this?.resolve === "function") {
           const resolved = await this.resolve(source, resolveFrom.importer, {
@@ -495,11 +922,33 @@ export function nextCompatPlugin(
       return null;
     },
 
+    load(id) {
+      if (id === RESOLVED_RUNTIME_ENV_VIRTUAL_ID) {
+        return buildRuntimeEnvVirtualModule(
+          options.clientEnvGlobal,
+          options.inertiaPropsKey
+        );
+      }
+      return null;
+    },
+
     transform(code, id) {
       let next = code;
       let changed = false;
 
       if (SCRIPT_EXT_RE.test(id)) {
+        if (
+          shouldDefineEnv &&
+          hasRuntimeEnvLookup &&
+          next.includes("process.env.")
+        ) {
+          const rewritten = rewriteRuntimeProcessEnv(next, collectedRuntimeEnv);
+          if (rewritten !== next) {
+            next = rewritten;
+            changed = true;
+          }
+        }
+
         if (proxyGoogleFonts && next.includes("next/font/google")) {
           const rewritten = rewriteGoogleFontImports(next, fontShimPath);
           if (rewritten !== next) {
@@ -540,15 +989,10 @@ export function nextCompatPlugin(
           typeof options.rewriteNextRootSelector === "string"
             ? options.rewriteNextRootSelector
             : "#app";
-        if (!next.includes(targetSelector)) {
-          const rewritten = next.replace(
-            /#__next/g,
-            `#__next, ${targetSelector}`
-          );
-          if (rewritten !== next) {
-            next = rewritten;
-            changed = true;
-          }
+        const rewritten = rewriteNextRootSelectors(next, targetSelector);
+        if (rewritten !== next) {
+          next = rewritten;
+          changed = true;
         }
       }
 

@@ -1,4 +1,4 @@
-import { installHistoryNavigationPatch } from "./history-patch";
+import { ensureHistoryNavigationPatch } from "./history-patch";
 import type {
   InertiaModuleLike,
   NavigateOptions,
@@ -45,14 +45,14 @@ export function createHistoryRouterAdapter(
   return {
     push(href: string, navOptions?: NavigateOptions) {
       if (typeof window === "undefined") return;
-      installHistoryNavigationPatch();
+      ensureHistoryNavigationPatch();
       window.history.pushState(null, "", href);
       maybeScrollToTop(navOptions);
     },
     replace(href: string, navOptions?: NavigateOptions) {
       if (typeof window === "undefined") return;
-      installHistoryNavigationPatch();
-      window.history.replaceState(null, "", href);
+      ensureHistoryNavigationPatch();
+      window.history.replaceState(window.history.state, "", href);
       maybeScrollToTop(navOptions);
     },
     refresh() {
