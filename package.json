@@ -99,9 +99,9 @@
     "kitze"
   ],
   "peerDependencies": {
+    "@inertiajs/react": ">=2",
     "react": ">=19",
     "react-dom": ">=19",
-    "@inertiajs/react": ">=2",
     "vite": ">=5"
   },
   "peerDependenciesMeta": {
@@ -117,12 +117,12 @@
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
-    "jsdom": "^26.1.0",
+    "jsdom": "^31.3.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "tsup": "^8.5.0",
+    "tsup": "^9.0.0",
     "typescript": "^5.8.3",
     "vite": "^6.3.0",
-    "vitest": "^3.2.4"
+    "vitest": "^5.1.2"
   }
 }
